@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>ce://merge — Protocol Conflict Resolution &amp; Multi-Network Mesh Merge Studio</title>
+  <meta name="description" content="CE-PROTOCOL-MERGE-1.0 interactive studio: zero-squatting scoped namespace arbitration, deterministic 3-way CRDT conflict resolution, and CE-SCOPE-20 multi-network mesh federation.">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header>
+    <nav aria-label="Primary">
+      <div class="brand">
+        <span class="pill gold">CE-NET</span>
+        <b>ce://merge</b>
+        <span>CE-PROTOCOL-MERGE-1.0</span>
+      </div>
+      <div class="nav-links">
+        <a href="#namespace">Namespace Arbiter</a>
+        <a href="#crdt">3-Way CRDT Merge</a>
+        <a href="#firewall">CE-SCOPE-20 Firewall</a>
+        <a href="#proofs">Blood VM Proofs</a>
+      </div>
+    </nav>
+
+    <div class="control-bar" role="toolbar" aria-label="Merge Studio Controls">
+      <button id="btnRunProofs" class="primary" type="button">Run Full Proof Matrix</button>
+      <button id="btnSimMerge" type="button">Simulate 2-Network Merge</button>
+      <button id="btnCutBridge" class="danger" type="button">Unmerge / Cut Bridge</button>
+      <button id="btnExportReceipt" type="button">Export Signed Receipt JSON</button>
+      <a href="ce://trana" title="Escalate open ConflictEnvelope to Trana verifiable governance">Escalate to ce://trana</a>
+      <a class="vault-link" href="ce://approve" title="4 Personal-Signature Passkey Locks: Pay, SignLegal, PermanentDelete, ExternalSend">Passkey Vault: ce://approve</a>
+    </div>
+
+    <div class="hero" id="spec">
+      <div class="hero-copy">
+        <div class="eyebrow">CELL:CE.MERGE@1.0.0 · PURE BLOOD 0.0.26 · MIT OR APACHE-2.0 · TRANA-CAP-CONTENT-1.0</div>
+        <h1>Merge networks <i>cleanly</i> without central gatekeepers.</h1>
+        <p>
+          Every contributor publishes to zero-squatting publisher-scoped URIs (<code>ce://&lt;slug&gt;@&lt;pub16&gt;</code>)
+          and content-addressed BLAKE3 bundles (<code>ce://cid/&lt;blake3&gt;</code>). Non-overlapping updates converge
+          deterministically; semantic conflicts become first-class signed <code>ConflictEnvelope</code> objects;
+          and <code>CE-SCOPE-20</code> guarantees <code>OrgInternal</code> and <code>OwnerPrivate</code> capabilities
+          never cross a mesh merge.
+        </p>
+        <div class="kpis">
+          <div><strong id="kpiProofs">12 / 12</strong><span>Blood VM Proofs</span></div>
+          <div><strong id="kpiCommutative">PASS</strong><span>A+B == B+A Root</span></div>
+          <div><strong id="kpiConflicts">1 Open</strong><span>Conflict Envelopes</span></div>
+          <div><strong id="kpiBridge">ACTIVE</strong><span>Mesh Bridge State</span></div>
+        </div>
+      </div>
+
+      <div class="hero-diagram" aria-label="Multi-Network Merge Architecture">
+        <svg viewBox="0 0 420 230" role="img" aria-label="Two sovereign ce-scale meshes merging through an attenuated CE-SCOPE-20 bridge">
+          <rect x="10" y="14" width="142" height="198" fill="#151513" stroke="#6f6856" stroke-width="1.2"/>
+          <text x="22" y="36" fill="#d4a24c" font-family="monospace" font-size="11">NET:NORDIC-MESH</text>
+          <rect x="22" y="50" width="118" height="28" fill="#1f1110" stroke="#ff8f82" stroke-width="1"/>
+          <text x="28" y="68" fill="#ff8f82" font-family="monospace" font-size="10">OrgInternal: BLOCKED</text>
+          <rect x="22" y="88" width="118" height="28" fill="#0f1911" stroke="#7bc47f" stroke-width="1"/>
+          <text x="28" y="106" fill="#7bc47f" font-family="monospace" font-size="10">FederatedShared: OK</text>
+          <rect x="22" y="126" width="118" height="28" fill="#0f1911" stroke="#7bc47f" stroke-width="1"/>
+          <text x="28" y="144" fill="#7bc47f" font-family="monospace" font-size="10">PublicOpenSource: OK</text>
+          <text x="22" y="182" fill="#b5b1a7" font-family="monospace" font-size="9.5">ce://maps@a1b2c3d4...</text>
+          <text x="22" y="198" fill="#b5b1a7" font-family="monospace" font-size="9.5">ce://weather@a1b2...</text>
+
+          <rect x="268" y="14" width="142" height="198" fill="#151513" stroke="#6f6856" stroke-width="1.2"/>
+          <text x="280" y="36" fill="#d4a24c" font-family="monospace" font-size="11">NET:KENYA-MESH</text>
+          <rect x="280" y="50" width="118" height="28" fill="#1f1110" stroke="#ff8f82" stroke-width="1"/>
+          <text x="286" y="68" fill="#ff8f82" font-family="monospace" font-size="10">OwnerPrivate: BLOCKED</text>
+          <rect x="280" y="88" width="118" height="28" fill="#0f1911" stroke="#7bc47f" stroke-width="1"/>
+          <text x="286" y="106" fill="#7bc47f" font-family="monospace" font-size="10">FederatedShared: OK</text>
+          <rect x="280" y="126" width="118" height="28" fill="#0f1911" stroke="#7bc47f" stroke-width="1"/>
+          <text x="286" y="144" fill="#7bc47f" font-family="monospace" font-size="10">PublicOpenSource: OK</text>
+          <text x="280" y="182" fill="#b5b1a7" font-family="monospace" font-size="9.5">ce://maps@99887766...</text>
+          <text x="280" y="198" fill="#b5b1a7" font-family="monospace" font-size="9.5">ce://transit@9988...</text>
+
+          <rect x="164" y="68" width="92" height="92" fill="#1b160c" stroke="#d4a24c" stroke-width="1.5"/>
+          <text x="174" y="92" fill="#e8bc70" font-family="monospace" font-size="10">BRIDGE</text>
+          <text x="174" y="108" fill="#e3e1dd" font-family="monospace" font-size="9">CE-SCOPE-20</text>
+          <text x="174" y="124" fill="#7bc47f" font-family="monospace" font-size="9">ATTENUATED</text>
+          <text x="174" y="140" fill="#ff8f82" font-family="monospace" font-size="9">1-CMD CUT</text>
+          <line x1="152" y1="102" x2="164" y2="102" stroke="#7bc47f" stroke-width="2"/>
+          <line x1="256" y1="102" x2="268" y2="102" stroke="#7bc47f" stroke-width="2"/>
+          <line x1="152" y1="140" x2="164" y2="140" stroke="#7bc47f" stroke-width="2"/>
+          <line x1="256" y1="140" x2="268" y2="140" stroke="#7bc47f" stroke-width="2"/>
+        </svg>
+      </div>
+    </div>
+
+    <div class="status-banner" id="statusBanner" role="status" aria-live="polite">
+      <span>Ready — CE-PROTOCOL-MERGE-1.0 interactive simulator synced with Pure Blood 0.0.26 proofs.</span>
+      <span>PQC Mesh: ce://merge · Vault: ce://approve · Governance: ce://trana</span>
+    </div>
+  </header>
+
+  <main>
+    <!-- PILLAR 1: ZERO-SQUATTING SCOPED NAMESPACE ARBITRATOR -->
+    <section class="studio" id="namespace">
+      <div class="section-head">
+        <div>
+          <div class="eyebrow">Pillar 1 · Zero-Squatting Scoped Addressing</div>
+          <h2>Scoped Namespace Collision Arbiter</h2>
+          <p>
+            Org A and Org B both publish <code>maps</code>. Neither overwrites or squats the other: canonical URIs bind every
+            slug to its publisher key fingerprint (<code>ce://&lt;slug&gt;@&lt;pub16&gt;</code>) and content BLAKE3 CID,
+            while local/org alias tables arbitrate short names deterministically.
+          </p>
+        </div>
+        <div class="row">
+          <label for="aliasPolicySelect">Alias Policy:</label>
+          <select id="aliasPolicySelect">
+            <option value="FailOnCollision">FailOnCollision (Strict Default)</option>
+            <option value="PreferTrustedPublisher" selected>PreferTrustedPublisher (Trust Org A)</option>
+            <option value="PreserveAllScoped">PreserveAllScoped (Side-by-Side)</option>
+          </select>
+          <button id="btnAddContributor" type="button">+ Add 3rd Publisher (maps)</button>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h3>Registered Publisher Bindings (Zero Silent Clobber)</h3>
+          <div id="bindingList" class="entry-list"></div>
+        </div>
+        <div class="card">
+          <h3>Live Short-Name Resolution: <code>ce://maps</code></h3>
+          <div id="aliasOutput" class="card-sub"></div>
+          <pre id="aliasReceiptJson" class="mono-block"></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- PILLAR 2: DETERMINISTIC 3-WAY CRDT / MERKLE-DAG MERGE -->
+    <section class="studio" id="crdt">
+      <div class="section-head">
+        <div>
+          <div class="eyebrow">Pillar 2 · Deterministic 3-Way CRDT &amp; Merkle-DAG</div>
+          <h2>3-Way CRDT Merge Diff Viewer &amp; Conflict Envelopes</h2>
+          <p>
+            Disjoint updates (<code>weather</code> from Nordic Mesh, <code>transit</code> from Kenya Mesh) auto-merge with
+            identical digest roots regardless of arrival order (<code>H(A+B) == H(B+A)</code>, <code>H(A+A) == H(A)</code>).
+            Concurrent edits to <code>routing</code> surface as a signed <code>ConflictEnvelope</code> with 3 resolution modes.
+          </p>
+        </div>
+        <div class="row">
+          <button id="btnSwapOrder" type="button">Swap Order (Verify B+A == A+B)</button>
+          <button id="btnToggleSchemaConflict" type="button">Toggle Schema Version Conflict</button>
+        </div>
+      </div>
+
+      <div class="grid-3">
+        <div class="card">
+          <h3>Network A (Nordic)</h3>
+          <div id="netAList" class="entry-list"></div>
+        </div>
+        <div class="card">
+          <h3>Network B (Kenya)</h3>
+          <div id="netBList" class="entry-list"></div>
+        </div>
+        <div class="card">
+          <h3>Deterministic Merged Result</h3>
+          <div id="mergedSummary" class="row"></div>
+          <div id="mergedList" class="entry-list"></div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:16px">
+        <div class="entry-top">
+          <h3>Active ConflictEnvelope &amp; 3-Mode Resolution</h3>
+          <span id="conflictOrderBadge" class="pill ok">Order: A + B</span>
+        </div>
+        <div id="conflictArea"></div>
+        <div class="row" id="resolutionButtons">
+          <button data-mode="LocalPolicyPreference" type="button">Mode A: Local Policy Preference (Org A)</button>
+          <button data-mode="SideBySideForkPreservation" type="button">Mode B: Side-by-Side Fork Preservation</button>
+          <button data-mode="CommunityGovernanceTrana" class="primary" type="button">Mode C: Resolve via ce://trana Vote Tally</button>
+        </div>
+        <pre id="resolutionReceiptBox" class="mono-block"></pre>
+      </div>
+    </section>
+
+    <!-- PILLAR 3: CE-SCOPE-20 MULTI-NETWORK MESH MERGE FIREWALL -->
+    <section class="studio" id="firewall">
+      <div class="section-head">
+        <div>
+          <div class="eyebrow">Pillar 3 · Bidirectional Attenuated Federation Bridge</div>
+          <h2>CE-SCOPE-20 Multi-Network Mesh Firewall</h2>
+          <p>
+            Sovereign <code>ce-scale</code> networks connect through attenuated <code>BridgeGrant</code> capabilities.
+            <code>OwnerPrivate</code> and <code>OrgInternal</code> capabilities are hard-blocked (<code>403 ScopeLeakBlocked</code>),
+            all 4 personal-signature passkey locks are non-delegable across bridges, and 1-command revocation severs parent and child bridges instantly.
+          </p>
+        </div>
+        <div class="row">
+          <button id="btnToggleBridge" class="danger" type="button">Revoke Bridge (1-Cmd Unmerge)</button>
+          <button id="btnAttenuateTest" type="button">Test Attenuation Escalation</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="entry-top">
+          <h3>Live Bridge Dispatch Matrix: <code>net:nordic-mesh</code> &harr; <code>net:commons-mesh</code></h3>
+          <span id="bridgeStatusPill" class="pill ok">BRIDGE ACTIVE (brg-1, depth 0)</span>
+        </div>
+        <table class="matrix">
+          <thead>
+            <tr>
+              <th>Capability URI</th>
+              <th>CE-SCOPE-20 Scope</th>
+              <th>Action</th>
+              <th>Firewall Decision</th>
+              <th>Invariant Enforced</th>
+            </tr>
+          </thead>
+          <tbody id="firewallTableBody"></tbody>
+        </table>
+        <pre id="firewallProofLog" class="mono-block"></pre>
+      </div>
+    </section>
+
+    <!-- PILLAR 4: PURE BLOOD 0.0.26 VM PROOF RECEIPTS -->
+    <section class="studio" id="proofs">
+      <div class="section-head">
+        <div>
+          <div class="eyebrow">Verification · cell:ce.merge@1.0.0</div>
+          <h2>Pure Blood 0.0.26 VM Test Matrix &amp; Protocol Receipts</h2>
+          <p>
+            Every invariant above is backed by the zero-dependency Pure Blood <code>0.0.26</code> reference engine
+            (<code>ce-merge-blood</code>), verified with <code>blood check</code>, <code>blood lint</code> (0 findings),
+            and <code>blood test --engine vm</code>.
+          </p>
+        </div>
+        <div class="row">
+          <a class="pill gold" href=".well-known/ce-capability.json">TRANA-CAP-CONTENT-1.0 Manifest</a>
+          <a class="pill gold" href="api/trana/catalog">/api/trana/catalog</a>
+        </div>
+      </div>
+
+      <div class="card">
+        <table class="matrix">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Blood VM Test Case</th>
+              <th>Invariant Proven</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody id="proofTableBody"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <nav class="bottom-nav" aria-label="Section Navigation">
+    <a href="#spec">Overview</a>
+    <a href="#namespace">Namespace</a>
+    <a href="#crdt">CRDT Diff</a>
+    <a href="#firewall">Firewall</a>
+    <a href="#proofs">Blood Proofs</a>
+    <a href="ce://approve">Approve</a>
+  </nav>
+
+  <script src="app.js"></script>
+</body>
+</html>

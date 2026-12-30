@@ -1,0 +1,50 @@
+{
+  "ok": true,
+  "protocol": "TRANA-CAP-CONTENT-1.0",
+  "standard": "CE-PROTOCOL-MERGE-1.0",
+  "ce_uri": "ce://merge",
+  "cell": "cell:ce.merge@1.0.0",
+  "count": 5,
+  "items": [
+    {
+      "id": "merge-spec-v1",
+      "title": "CE-PROTOCOL-MERGE-1.0 Open Standard",
+      "kind": "Specification",
+      "uri": "ce://merge#spec",
+      "visibility": "PublicOpenSource",
+      "license": "MIT OR Apache-2.0"
+    },
+    {
+      "id": "merge-scoped-arbiter",
+      "title": "Zero-Squatting Scoped Namespace Arbitrator",
+      "kind": "Capability",
+      "uri": "ce://merge#namespace",
+      "visibility": "PublicOpenSource",
+      "license": "MIT OR Apache-2.0"
+    },
+    {
+      "id": "merge-crdt-3way",
+      "title": "Deterministic 3-Way CRDT & Merkle-DAG Diff Engine",
+      "kind": "Capability",
+      "uri": "ce://merge#crdt",
+      "visibility": "PublicOpenSource",
+      "license": "MIT OR Apache-2.0"
+    },
+    {
+      "id": "merge-mesh-firewall",
+      "title": "CE-SCOPE-20 Multi-Network Federation Bridge Firewall",
+      "kind": "Capability",
+      "uri": "ce://merge#firewall",
+      "visibility": "PublicOpenSource",
+      "license": "MIT OR Apache-2.0"
+    },
+    {
+      "id": "merge-blood-proofs",
+      "title": "Pure Blood 0.0.26 VM Conformance & Adversarial Proofs",
+      "kind": "Verification",
+      "uri": "ce://merge#proofs",
+      "visibility": "PublicOpenSource",
+      "license": "MIT OR Apache-2.0"
+    }
+  ]
+}

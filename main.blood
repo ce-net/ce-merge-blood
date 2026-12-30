@@ -1,0 +1,135 @@
+namespace ce_merge
+
+@derive(std.Json)
+pub struct SelfCheckReceipt {
+    pub ok: bool
+    pub cell: str
+    pub protocol: str
+    pub version: str
+    pub canonical_uri_a: str
+    pub canonical_uri_b: str
+    pub bundle_cid_uri: str
+    pub alias_resolved_uri: str
+    pub commutative_root_cid: str
+    pub idempotent_root_cid: str
+    pub conflict_envelope_cid: str
+    pub resolution_receipt_cid: str
+    pub firewall_blocked_org_internal: bool
+    pub bridge_revoked_cascaded: bool
+}
+
+priv fn run_self_check() -> SelfCheckReceipt fails { MergeError } {
+    let pub_a = "a1b2c3d4e5f60708a1b2c3d4e5f60708"
+    let pub_b = "99887766554433229988776655443322"
+    let now_s: u64 = 1798589000
+
+    let st = new_merge_state()
+    let b_a = publish_binding(mut st, "maps", pub_a, CapScope.PublicOpenSource, 1, "nordic-v1", 1, "genesis")?
+    let b_b = publish_binding(mut st, "maps", pub_b, CapScope.PublicOpenSource, 1, "kenya-v1", 1, "genesis")?
+    let bundle_cid = canonical_cid_uri("{\"slug\":\"maps\",\"version\":\"1.0.0\"}")?
+
+    trust_publisher(mut st, pub_a)?
+    let alias_res = resolve_alias(st, "maps", AliasPolicy.PreferTrustedPublisher)?
+
+    let base_rec = build_scoped_binding("routing", pub_a, CapScope.PublicOpenSource, 1, "base", 1, "genesis")?
+    let left_add = build_scoped_binding("weather", pub_a, CapScope.PublicOpenSource, 1, "nordic-w", 2, "genesis")?
+    let right_add = build_scoped_binding("transit", pub_b, CapScope.FederatedShared, 1, "kenya-t", 2, "genesis")?
+    let left_vec: Vec<ScopedBinding> = [left_add]
+    let right_vec: Vec<ScopedBinding> = [right_add]
+    let ab = merge_catalogs_3way([base_rec], left_vec, right_vec)
+    let idemp_root = compute_catalog_root_cid(ab.merged_records)
+
+    let base_c = build_scoped_binding("routing", pub_a, CapScope.PublicOpenSource, 1, "base", 1, "genesis")?
+    let c_left = build_scoped_binding("routing", pub_a, CapScope.PublicOpenSource, 1, "left-v2", 2, base_c.value_cid)?
+    let c_right = build_scoped_binding("routing", pub_b, CapScope.PublicOpenSource, 1, "right-v2", 2, base_c.value_cid)?
+    let cm = merge_catalogs_3way([base_c], [c_left], [c_right])
+    record_open_conflicts(mut st, cm)
+    let env_cid = if st.open_conflicts.is_empty() { "" } else { st.open_conflicts[0].envelope_cid.clone() }
+    let c_id = if st.open_conflicts.is_empty() { "" } else { st.open_conflicts[0].conflict_id.clone() }
+    let res_receipt = resolve_conflict(
+        mut st,
+        c_id,
+        ResolutionMode.SideBySideForkPreservation,
+        "",
+        "",
+        "ce.merge.self-check",
+        now_s,
+    )?
+
+    let br = open_bridge_grant(
+        mut st,
+        "net:nordic",
+        "net:commons",
+        [CapScope.FederatedShared, CapScope.PublicOpenSource],
+        ["maps"],
+        [BridgeRight.CatalogRead, BridgeRight.BridgeDelegate],
+        now_s,
+        3600,
+    )?
+    let child_br = attenuate_bridge_grant(
+        mut st,
+        br.bridge_id,
+        "net:commons-sub",
+        [CapScope.FederatedShared],
+        ["maps"],
+        [BridgeRight.CatalogRead],
+        now_s + 1,
+        now_s + 1800,
+    )?
+
+    let priv_cap = build_scoped_binding("accounting", pub_a, CapScope.OrgInternal, 1, "ledger", 1, "genesis")?
+    let blocked_priv = try { authorize_cross_mesh(st, .Some(br.bridge_id.clone()), priv_cap, BridgeRight.CatalogRead, "read", now_s + 5)? }
+    let blocked_ok = if blocked_priv is .Err(e) { e == MergeError.ScopeLeakBlocked } else { false }
+
+    revoke_bridge(mut st, br.bridge_id)?
+    let after_cut = try { authorize_cross_mesh(st, .Some(child_br.bridge_id.clone()), b_a, BridgeRight.CatalogRead, "read", now_s + 6)? }
+    let rev_ok = if after_cut is .Err(e) { e == MergeError.RevokedBridge } else { false }
+
+    SelfCheckReceipt {
+        ok: ab.clean_merge && blocked_ok && rev_ok && ab.root_cid == idemp_root
+        cell: "cell:ce.merge@1.0.0"
+        protocol: MERGE_PROTOCOL_VERSION.clone()
+        version: MERGE_ENGINE_VERSION.clone()
+        canonical_uri_a: b_a.canonical_uri.clone()
+        canonical_uri_b: b_b.canonical_uri.clone()
+        bundle_cid_uri: move bundle_cid
+        alias_resolved_uri: alias_res.resolved_uri.clone()
+        commutative_root_cid: ab.root_cid.clone()
+        idempotent_root_cid: move idemp_root
+        conflict_envelope_cid: move env_cid
+        resolution_receipt_cid: res_receipt.receipt_cid.clone()
+        firewall_blocked_org_internal: blocked_ok
+        bridge_revoked_cascaded: rev_ok
+    }
+}
+
+priv fn emit_stdout(msg: str) -> u8 needs { std.sys.Stdio } {
+    let wrote = try {
+        std.sys.Stdio.write_out(std.bytes.of_str(msg).view_of())?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if wrote { 0 } else { 1 }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let cmd = if args.is_empty() { "self-check" } else { args[0].clone() }
+        if cmd == "version" {
+            return emit_stdout("cell:ce.merge@1.0.0 ($MERGE_PROTOCOL_VERSION)\n")
+        }
+        if cmd == "help" {
+            return emit_stdout("ce-merge-blood commands: self-check | version | help\n")
+        }
+        let res = try { run_self_check()? }
+        if res is .Ok(receipt) {
+            let encoded = std.json.encode(receipt)
+            emit_stdout("$encoded\n")
+        } else {
+            let _ = emit_stdout("{\"ok\":false}\n")
+            1
+        }
+    }
+}

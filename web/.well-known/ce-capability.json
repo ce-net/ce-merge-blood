@@ -1,0 +1,25 @@
+{
+  "protocol": "TRANA-CAP-CONTENT-1.0",
+  "standard": "CE-PROTOCOL-MERGE-1.0",
+  "cell": "cell:ce.merge@1.0.0",
+  "id": "ce.merge",
+  "name": "merge",
+  "version": "1.0.0",
+  "kind": "trana.content.provider@1",
+  "ce_uri": "ce://merge",
+  "description": "CE-Net Protocol Conflict Resolution, Zero-Squatting Scoped Namespace Arbitration, Deterministic 3-Way CRDT Merge & CE-SCOPE-20 Multi-Network Mesh Merge Studio.",
+  "capabilities": [
+    "trana.content:read",
+    "net.scale:app:merge"
+  ],
+  "passkey_locks": [
+    "Pay",
+    "SignLegal",
+    "PermanentDelete",
+    "ExternalSend"
+  ],
+  "vault": "ce://approve",
+  "governance_uri": "ce://trana",
+  "catalog_path": "/api/trana/catalog",
+  "license": "MIT OR Apache-2.0"
+}

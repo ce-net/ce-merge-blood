@@ -1,0 +1,444 @@
+namespace ce_merge
+
+priv const PUB_ORGA: str = "a1b2c3d4e5f60708a1b2c3d4e5f60708"
+priv const PUB_ORGB: str = "99887766554433229988776655443322"
+priv const PUB_ORGC: str = "11223344556677881122334455667788"
+priv const NOW_BASE: u64 = 1798589000
+
+test "scoped uri cid determinism and fail closed guards" {
+    let u1 = canonical_scoped_uri("maps", PUB_ORGA)?
+    let u2 = canonical_scoped_uri("maps", PUB_ORGA)?
+    assert(u1 == "ce://maps@a1b2c3d4e5f60708")
+    assert(u1 == u2)
+
+    let c1 = canonical_cid_uri("{\"layer\":\"nordic-v1\"}")?
+    let c2 = canonical_cid_uri("{\"layer\":\"nordic-v1\"}")?
+    assert(c1.starts_with("ce://cid/"))
+    assert(c1.len() == 73)
+    assert(c1 == c2)
+
+    let loop1 = try { validate_ce_uri("http://127.0.0.1:7780/ce/merge")? }
+    if loop1 is .Err(e) { assert(e == MergeError.LoopbackForbidden) } else { assert(false) }
+
+    let loop2 = try { validate_ce_uri("ce://localhost")? }
+    if loop2 is .Err(e) { assert(e == MergeError.LoopbackForbidden) } else { assert(false) }
+
+    let http1 = try { validate_ce_uri("https://example.com/merge")? }
+    if http1 is .Err(e) { assert(e == MergeError.RawHttpForbidden) } else { assert(false) }
+
+    let trav = try { validate_ce_uri("ce://maps/../etc/passwd")? }
+    if trav is .Err(e) { assert(e == MergeError.LoopbackForbidden) } else { assert(false) }
+
+    let bad_slug = try { validate_slug("Bad--Slug-")? }
+    if bad_slug is .Err(e) { assert(e == MergeError.InvalidSlug) } else { assert(false) }
+
+    let sec1 = try { canonical_cid_uri("token sk-proj-1234567890abcdef")? }
+    if sec1 is .Err(e) { assert(e == MergeError.SecretRejected) } else { assert(false) }
+
+    let sec2 = try { validate_no_secrets("-----BEGIN PRIVATE KEY-----")? }
+    if sec2 is .Err(e) { assert(e == MergeError.SecretRejected) } else { assert(false) }
+}
+
+test "zero squatting scoped namespace collision arbitration" {
+    let st = new_merge_state()
+    let a = publish_binding(
+        mut st,
+        "maps",
+        PUB_ORGA,
+        CapScope.PublicOpenSource,
+        1,
+        "{\"org\":\"nordic\",\"tiles\":\"v1\"}",
+        10,
+        "genesis",
+    )?
+    let b = publish_binding(
+        mut st,
+        "maps",
+        PUB_ORGB,
+        CapScope.PublicOpenSource,
+        1,
+        "{\"org\":\"kenya\",\"tiles\":\"v1\"}",
+        10,
+        "genesis",
+    )?
+    assert(st.bindings.len() == 2)
+    assert(a.canonical_uri == "ce://maps@a1b2c3d4e5f60708")
+    assert(b.canonical_uri == "ce://maps@9988776655443322")
+
+    // Strict default fails closed instead of silently overwriting either publisher.
+    let strict = try { resolve_alias(st, "maps", AliasPolicy.FailOnCollision)? }
+    if strict is .Err(e) { assert(e == MergeError.DisambiguationRequired) } else { assert(false) }
+
+    // Trusted publisher policy resolves cleanly when one publisher is trusted.
+    trust_publisher(mut st, PUB_ORGA)?
+    let trusted = resolve_alias(st, "maps", AliasPolicy.PreferTrustedPublisher)?
+    assert(trusted.disambiguated)
+    assert(trusted.resolved_uri == "ce://maps@a1b2c3d4e5f60708")
+    assert(trusted.candidates.len() == 2)
+
+    // PreserveAllScoped exposes both canonical URIs sorted deterministically.
+    let both = resolve_alias(st, "maps", AliasPolicy.PreserveAllScoped)?
+    assert(both.candidates.len() == 2)
+    assert(both.candidates[0] == "ce://maps@9988776655443322")
+    assert(both.candidates[1] == "ce://maps@a1b2c3d4e5f60708")
+}
+
+test "crdt 3way merge commutativity and idempotency via blake3 root" {
+    let base_maps = build_scoped_binding("maps", PUB_ORGA, CapScope.PublicOpenSource, 1, "base-maps", 1, "genesis")?
+    let net_a_weather = build_scoped_binding("weather", PUB_ORGA, CapScope.PublicOpenSource, 1, "nordic-weather", 2, "genesis")?
+    let net_b_transit = build_scoped_binding("transit", PUB_ORGB, CapScope.FederatedShared, 1, "nairobi-transit", 2, "genesis")?
+
+    let base: Vec<ScopedBinding> = [clone_b(base_maps)]
+    let left: Vec<ScopedBinding> = [clone_b(base_maps), clone_b(net_a_weather)]
+    let right: Vec<ScopedBinding> = [clone_b(base_maps), clone_b(net_b_transit)]
+
+    let ab = merge_catalogs_3way(base, left, right)
+    let ba = merge_catalogs_3way(base, right, left)
+    assert(ab.clean_merge)
+    assert(ba.clean_merge)
+    assert(ab.merged_records.len() == 3)
+    assert(ab.root_cid == ba.root_cid)
+
+    // Idempotency: merge(base, A, A) == root_cid(A)
+    let aa = merge_catalogs_3way(base, left, left)
+    assert(aa.clean_merge)
+    assert(aa.root_cid == compute_catalog_root_cid(left))
+}
+
+test "crdt 3way merge associativity across three contributors" {
+    let b0 = build_scoped_binding("core", PUB_ORGA, CapScope.PublicOpenSource, 1, "v1", 1, "genesis")?
+    let r_a = build_scoped_binding("alpha-cap", PUB_ORGA, CapScope.PublicOpenSource, 1, "alpha", 2, "genesis")?
+    let r_b = build_scoped_binding("beta-cap", PUB_ORGB, CapScope.PublicOpenSource, 1, "beta", 2, "genesis")?
+    let r_c = build_scoped_binding("gamma-cap", PUB_ORGC, CapScope.PublicOpenSource, 1, "gamma", 2, "genesis")?
+
+    let base: Vec<ScopedBinding> = [clone_b(b0)]
+    let s_a: Vec<ScopedBinding> = [clone_b(b0), clone_b(r_a)]
+    let s_b: Vec<ScopedBinding> = [clone_b(b0), clone_b(r_b)]
+    let s_c: Vec<ScopedBinding> = [clone_b(b0), clone_b(r_c)]
+
+    let ab = merge_catalogs_3way(base, s_a, s_b)
+    let ab_c = merge_catalogs_3way(base, ab.merged_records, s_c)
+
+    let bc = merge_catalogs_3way(base, s_b, s_c)
+    let a_bc = merge_catalogs_3way(base, s_a, bc.merged_records)
+
+    assert(ab_c.clean_merge)
+    assert(a_bc.clean_merge)
+    assert(ab_c.merged_records.len() == 4)
+    assert(ab_c.root_cid == a_bc.root_cid)
+}
+
+test "semantic conflict detection distinct values and schema mismatch is commutative" {
+    let base_rec = build_scoped_binding("routing", PUB_ORGA, CapScope.PublicOpenSource, 1, "v1-base", 1, "genesis")?
+    let left_val = build_scoped_binding("routing", PUB_ORGA, CapScope.PublicOpenSource, 1, "v2-nordic", 2, base_rec.value_cid)?
+    let right_val = build_scoped_binding("routing", PUB_ORGB, CapScope.PublicOpenSource, 1, "v2-kenya", 2, base_rec.value_cid)?
+
+    let m1 = merge_catalogs_3way([clone_b(base_rec)], [clone_b(left_val)], [clone_b(right_val)])
+    let m2 = merge_catalogs_3way([clone_b(base_rec)], [clone_b(right_val)], [clone_b(left_val)])
+    assert(!m1.clean_merge)
+    assert(m1.conflicts.len() == 1)
+    assert(m1.conflicts[0].reason == ConflictReason.ConcurrentDistinctValues)
+    assert(m1.conflicts[0].envelope_cid == m2.conflicts[0].envelope_cid)
+    assert(m1.root_cid == m2.root_cid)
+
+    // Incompatible schema version produces IncompatibleSchemaVersion envelope.
+    let right_v2 = build_scoped_binding("routing", PUB_ORGB, CapScope.PublicOpenSource, 2, "v2-schema", 2, base_rec.value_cid)?
+    let ms = merge_catalogs_3way([clone_b(base_rec)], [clone_b(left_val)], [clone_b(right_v2)])
+    assert(!ms.clean_merge)
+    assert(ms.conflicts.len() == 1)
+    assert(ms.conflicts[0].reason == ConflictReason.IncompatibleSchemaVersion)
+}
+
+test "conflict resolution across all three modes and trana vote guard" {
+    let base_rec = build_scoped_binding("index", PUB_ORGA, CapScope.PublicOpenSource, 1, "base", 1, "genesis")?
+    let left_rec = build_scoped_binding("index", PUB_ORGA, CapScope.PublicOpenSource, 1, "left-edit", 2, base_rec.value_cid)?
+    let right_rec = build_scoped_binding("index", PUB_ORGB, CapScope.PublicOpenSource, 1, "right-edit", 2, base_rec.value_cid)?
+
+    let outcome = merge_catalogs_3way([clone_b(base_rec)], [clone_b(left_rec)], [clone_b(right_rec)])
+    let st = new_merge_state()
+    record_open_conflicts(mut st, outcome)
+    assert(st.open_conflicts.len() == 1)
+    let cid = st.open_conflicts[0].conflict_id.clone()
+
+    // Mode 1: LocalPolicyPreference
+    let r1 = resolve_conflict(mut st, cid, ResolutionMode.LocalPolicyPreference, PUB_ORGA, "", "org:nordic", NOW_BASE)?
+    assert(r1.winner_uri == "ce://index@a1b2c3d4e5f60708")
+    assert(r1.preserved_uris.len() == 1)
+
+    // Mode 2: SideBySideForkPreservation keeps BOTH scoped URIs intact
+    let r2 = resolve_conflict(mut st, cid, ResolutionMode.SideBySideForkPreservation, "", "", "org:commons", NOW_BASE + 1)?
+    assert(r2.preserved_uris.len() == 2)
+
+    // Mode 3: CommunityGovernanceTrana fails closed without verified tally CID
+    let bad_gov = try {
+        resolve_conflict(mut st, cid, ResolutionMode.CommunityGovernanceTrana, PUB_ORGB, "", "trana.vote", NOW_BASE + 2)?
+    }
+    if bad_gov is .Err(e) { assert(e == MergeError.InvalidCid) } else { assert(false) }
+
+    let r3 = resolve_conflict(
+        mut st,
+        cid,
+        ResolutionMode.CommunityGovernanceTrana,
+        PUB_ORGB,
+        "tally-0123456789abcdef",
+        "trana.vote",
+        NOW_BASE + 3,
+    )?
+    assert(r3.winner_uri == "ce://index@9988776655443322")
+    assert(r3.trana_vote_cid == "tally-0123456789abcdef")
+    assert(st.receipts.len() == 3)
+}
+
+test "cross mesh firewall hard blocks org internal and owner private" {
+    let st = new_merge_state()
+
+    // Bridge creation itself rejects OrgInternal and OwnerPrivate fail-closed.
+    let bad1 = try {
+        open_bridge_grant(
+            mut st,
+            "net:nordic",
+            "net:kenya",
+            [CapScope.OrgInternal],
+            ["accounting"],
+            [BridgeRight.CatalogRead],
+            NOW_BASE,
+            3600,
+        )?
+    }
+    if bad1 is .Err(e) { assert(e == MergeError.ScopeLeakBlocked) } else { assert(false) }
+
+    let bad2 = try {
+        open_bridge_grant(
+            mut st,
+            "net:nordic",
+            "net:kenya",
+            [CapScope.OwnerPrivate],
+            ["vault"],
+            [BridgeRight.CatalogRead],
+            NOW_BASE,
+            3600,
+        )?
+    }
+    if bad2 is .Err(e) { assert(e == MergeError.ScopeLeakBlocked) } else { assert(false) }
+
+    // Even with a valid public/federated bridge, dispatching private bindings fails closed.
+    let br = open_bridge_grant(
+        mut st,
+        "net:nordic",
+        "net:kenya",
+        [CapScope.FederatedShared, CapScope.PublicOpenSource],
+        ["maps"],
+        [BridgeRight.CatalogRead, BridgeRight.CapInvoke],
+        NOW_BASE,
+        3600,
+    )?
+    let internal_cap = build_scoped_binding("accounting", PUB_ORGA, CapScope.OrgInternal, 1, "ledger", 1, "genesis")?
+    let priv_cap = build_scoped_binding("diary", PUB_ORGA, CapScope.OwnerPrivate, 1, "notes", 1, "genesis")?
+
+    let d1 = try { authorize_cross_mesh(st, .Some(br.bridge_id.clone()), internal_cap, BridgeRight.CatalogRead, "read", NOW_BASE + 10)? }
+    if d1 is .Err(e) { assert(e == MergeError.ScopeLeakBlocked) } else { assert(false) }
+
+    let d2 = try { authorize_cross_mesh(st, .Some(br.bridge_id.clone()), priv_cap, BridgeRight.CatalogRead, "read", NOW_BASE + 10)? }
+    if d2 is .Err(e) { assert(e == MergeError.ScopeLeakBlocked) } else { assert(false) }
+}
+
+test "cross mesh bridge allows federated shared allowlist and public open source" {
+    let st = new_merge_state()
+    let br = open_bridge_grant(
+        mut st,
+        "net:nordic",
+        "net:commons",
+        [CapScope.FederatedShared, CapScope.PublicOpenSource],
+        ["maps"],
+        [BridgeRight.CatalogRead, BridgeRight.CapInvoke],
+        NOW_BASE,
+        3600,
+    )?
+    let shared_ok = build_scoped_binding("maps", PUB_ORGA, CapScope.FederatedShared, 1, "tiles", 1, "genesis")?
+    let shared_unlisted = build_scoped_binding("hr-sync", PUB_ORGA, CapScope.FederatedShared, 1, "roster", 1, "genesis")?
+    let public_ok = build_scoped_binding("weather", PUB_ORGA, CapScope.PublicOpenSource, 1, "forecast", 1, "genesis")?
+
+    let dec1 = authorize_cross_mesh(st, .Some(br.bridge_id.clone()), shared_ok, BridgeRight.CapInvoke, "invoke", NOW_BASE + 5)?
+    assert(dec1.allowed)
+    assert(dec1.status_code == 200)
+
+    let dec2 = authorize_cross_mesh(st, .Some(br.bridge_id.clone()), public_ok, BridgeRight.CatalogRead, "read", NOW_BASE + 5)?
+    assert(dec2.allowed)
+    assert(dec2.status_code == 200)
+
+    let dec3 = try { authorize_cross_mesh(st, .Some(br.bridge_id.clone()), shared_unlisted, BridgeRight.CatalogRead, "read", NOW_BASE + 5)? }
+    if dec3 is .Err(e) { assert(e == MergeError.ScopeLeakBlocked) } else { assert(false) }
+}
+
+test "bridge attenuation succeeds for subset and denies escalation" {
+    let st = new_merge_state()
+    let parent = open_bridge_grant(
+        mut st,
+        "net:nordic",
+        "net:partner-a",
+        [CapScope.FederatedShared, CapScope.PublicOpenSource],
+        ["maps", "transit"],
+        [BridgeRight.CatalogRead, BridgeRight.CapInvoke, BridgeRight.BridgeDelegate],
+        NOW_BASE,
+        7200,
+    )?
+
+    // Valid strictly narrower child bridge
+    let child = attenuate_bridge_grant(
+        mut st,
+        parent.bridge_id,
+        "net:partner-sub",
+        [CapScope.FederatedShared],
+        ["maps"],
+        [BridgeRight.CatalogRead],
+        NOW_BASE + 10,
+        NOW_BASE + 1800,
+    )?
+    assert(child.depth == 1)
+
+    // Escalation: extending expiry beyond parent fails closed
+    let esc_ttl = try {
+        attenuate_bridge_grant(
+            mut st,
+            parent.bridge_id,
+            "net:partner-x",
+            [CapScope.FederatedShared],
+            ["maps"],
+            [BridgeRight.CatalogRead],
+            NOW_BASE + 10,
+            NOW_BASE + 9999,
+        )?
+    }
+    if esc_ttl is .Err(e) { assert(e == MergeError.EscalationDenied) } else { assert(false) }
+
+    // Escalation: adding unlisted slug fails closed
+    let esc_slug = try {
+        attenuate_bridge_grant(
+            mut st,
+            parent.bridge_id,
+            "net:partner-x",
+            [CapScope.FederatedShared],
+            ["maps", "billing"],
+            [BridgeRight.CatalogRead],
+            NOW_BASE + 10,
+            NOW_BASE + 1800,
+        )?
+    }
+    if esc_slug is .Err(e) { assert(e == MergeError.EscalationDenied) } else { assert(false) }
+
+    // Escalation: adding right not held by parent fails closed
+    let esc_right = try {
+        attenuate_bridge_grant(
+            mut st,
+            parent.bridge_id,
+            "net:partner-x",
+            [CapScope.FederatedShared],
+            ["maps"],
+            [BridgeRight.ConflictPropose],
+            NOW_BASE + 10,
+            NOW_BASE + 1800,
+        )?
+    }
+    if esc_right is .Err(e) { assert(e == MergeError.EscalationDenied) } else { assert(false) }
+}
+
+test "instant unmerge revocation cascades to attenuated children" {
+    let st = new_merge_state()
+    let parent = open_bridge_grant(
+        mut st,
+        "net:nordic",
+        "net:partner-a",
+        [CapScope.FederatedShared],
+        ["maps"],
+        [BridgeRight.CatalogRead, BridgeRight.BridgeDelegate],
+        NOW_BASE,
+        7200,
+    )?
+    let child = attenuate_bridge_grant(
+        mut st,
+        parent.bridge_id,
+        "net:partner-sub",
+        [CapScope.FederatedShared],
+        ["maps"],
+        [BridgeRight.CatalogRead],
+        NOW_BASE + 10,
+        NOW_BASE + 3600,
+    )?
+    let cap = publish_binding(mut st, "maps", PUB_ORGA, CapScope.FederatedShared, 1, "tiles", 1, "genesis")?
+
+    let ok_before = authorize_cross_mesh(st, .Some(child.bridge_id.clone()), clone_b(cap), BridgeRight.CatalogRead, "read", NOW_BASE + 20)?
+    assert(ok_before.allowed)
+
+    // 1-command unmerge cuts parent AND cascades immediately to child.
+    revoke_bridge(mut st, parent.bridge_id)?
+
+    let cut_parent = try { authorize_cross_mesh(st, .Some(parent.bridge_id.clone()), clone_b(cap), BridgeRight.CatalogRead, "read", NOW_BASE + 21)? }
+    if cut_parent is .Err(e) { assert(e == MergeError.RevokedBridge) } else { assert(false) }
+
+    let cut_child = try { authorize_cross_mesh(st, .Some(child.bridge_id.clone()), clone_b(cap), BridgeRight.CatalogRead, "read", NOW_BASE + 21)? }
+    if cut_child is .Err(e) { assert(e == MergeError.RevokedBridge) } else { assert(false) }
+
+    // Sovereign local bindings remain 100% intact after unmerge.
+    assert(st.bindings.len() == 1)
+}
+
+test "missing expired and insufficient right grants fail closed" {
+    let st = new_merge_state()
+    let br = open_bridge_grant(
+        mut st,
+        "net:nordic",
+        "net:commons",
+        [CapScope.PublicOpenSource],
+        ["maps"],
+        [BridgeRight.CatalogRead],
+        NOW_BASE,
+        60,
+    )?
+    let cap = build_scoped_binding("maps", PUB_ORGA, CapScope.PublicOpenSource, 1, "tiles", 1, "genesis")?
+
+    let missing = try { authorize_cross_mesh(st, .None, clone_b(cap), BridgeRight.CatalogRead, "read", NOW_BASE + 5)? }
+    if missing is .Err(e) { assert(e == MergeError.MissingGrant) } else { assert(false) }
+
+    let expired = try { authorize_cross_mesh(st, .Some(br.bridge_id.clone()), clone_b(cap), BridgeRight.CatalogRead, "read", NOW_BASE + 61)? }
+    if expired is .Err(e) { assert(e == MergeError.ExpiredGrant) } else { assert(false) }
+
+    let wrong_right = try { authorize_cross_mesh(st, .Some(br.bridge_id.clone()), clone_b(cap), BridgeRight.CapInvoke, "invoke", NOW_BASE + 5)? }
+    if wrong_right is .Err(e) { assert(e == MergeError.InsufficientRight) } else { assert(false) }
+}
+
+test "four personal signature passkey locks denied across mesh bridge" {
+    let st = new_merge_state()
+    let br = open_bridge_grant(
+        mut st,
+        "net:nordic",
+        "net:commons",
+        [CapScope.PublicOpenSource],
+        ["maps"],
+        [BridgeRight.CatalogRead, BridgeRight.CapInvoke],
+        NOW_BASE,
+        3600,
+    )?
+    let cap = build_scoped_binding("maps", PUB_ORGA, CapScope.PublicOpenSource, 1, "tiles", 1, "genesis")?
+
+    let locks = ["Pay", "SignLegal", "PermanentDelete", "ExternalSend"]
+    for i in 0..locks.len() {
+        let res = try { authorize_cross_mesh(st, .Some(br.bridge_id.clone()), clone_b(cap), BridgeRight.CapInvoke, locks[i], NOW_BASE + 5)? }
+        if res is .Err(e) { assert(e == MergeError.PasskeyLockRequired) } else { assert(false) }
+    }
+}
+
+priv fn clone_b(b: ScopedBinding) -> ScopedBinding {
+    ScopedBinding {
+        slug: b.slug.clone()
+        publisher_key: b.publisher_key.clone()
+        canonical_uri: b.canonical_uri.clone()
+        cid_uri: b.cid_uri.clone()
+        scope: b.scope
+        schema_ver: b.schema_ver
+        value_body: b.value_body.clone()
+        value_cid: b.value_cid.clone()
+        lamport_ts: b.lamport_ts
+        parent_cid: b.parent_cid.clone()
+        record_cid: b.record_cid.clone()
+    }
+}

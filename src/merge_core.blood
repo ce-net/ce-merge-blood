@@ -1,0 +1,1193 @@
+namespace ce_merge
+
+pub const MERGE_PROTOCOL_VERSION: str = "CE-PROTOCOL-MERGE-1.0"
+pub const MERGE_ENGINE_VERSION: str = "1.0.0"
+pub const MERGE_STATE_SCHEMA: str = "ce.merge.state@1"
+pub const TRANA_CONTENT_PROTOCOL: str = "TRANA-CAP-CONTENT-1.0"
+pub const TRANA_PROVIDER_KIND: str = "trana.content.provider@1"
+pub const MAX_BRIDGE_DEPTH: u64 = 5
+pub const MAX_BRIDGE_TTL_S: u64 = 31536000
+
+@derive(std.Json, Eq, Copy)
+pub enum MergeError {
+    InvalidSlug
+    InvalidPublisherKey
+    InvalidCid
+    InvalidInput
+    LoopbackForbidden
+    RawHttpForbidden
+    SecretRejected
+    ScopeLeakBlocked
+    MissingGrant
+    ExpiredGrant
+    RevokedBridge
+    InsufficientRight
+    EscalationDenied
+    PasskeyLockRequired
+    BridgeNotFound
+    ConflictNotFound
+    DisambiguationRequired
+    DuplicateBinding
+}
+
+@derive(std.Json, Eq, Copy)
+pub enum CapScope {
+    OwnerPrivate
+    OrgInternal
+    FederatedShared
+    PublicOpenSource
+}
+
+@derive(std.Json, Eq, Copy)
+pub enum BridgeRight {
+    CatalogRead
+    CapInvoke
+    ConflictPropose
+    BridgeDelegate
+}
+
+@derive(std.Json, Eq, Copy)
+pub enum AliasPolicy {
+    FailOnCollision
+    PreferTrustedPublisher
+    PreserveAllScoped
+}
+
+@derive(std.Json, Eq, Copy)
+pub enum ResolutionMode {
+    LocalPolicyPreference
+    SideBySideForkPreservation
+    CommunityGovernanceTrana
+}
+
+@derive(std.Json, Eq, Copy)
+pub enum ConflictReason {
+    ConcurrentDistinctValues
+    IncompatibleSchemaVersion
+    NamespaceAliasCollision
+}
+
+@derive(std.Json, Eq)
+pub struct ScopedBinding {
+    pub slug: str
+    pub publisher_key: str
+    pub canonical_uri: str
+    pub cid_uri: str
+    pub scope: CapScope
+    pub schema_ver: u64
+    pub value_body: str
+    pub value_cid: str
+    pub lamport_ts: u64
+    pub parent_cid: str
+    pub record_cid: str
+}
+
+@derive(std.Json, Eq)
+pub struct AliasResolution {
+    pub query_slug: str
+    pub resolved_uri: str
+    pub disambiguated: bool
+    pub policy_used: AliasPolicy
+    pub candidates: Vec<str>
+    pub resolution_cid: str
+}
+
+@derive(std.Json, Eq)
+pub struct ConflictEnvelope {
+    pub conflict_id: str
+    pub key: str
+    pub reason: ConflictReason
+    pub base_cid: str
+    pub left_publisher: str
+    pub left_canonical_uri: str
+    pub left_value_cid: str
+    pub left_schema_ver: u64
+    pub right_publisher: str
+    pub right_canonical_uri: str
+    pub right_value_cid: str
+    pub right_schema_ver: u64
+    pub trana_proposal_uri: str
+    pub envelope_cid: str
+}
+
+@derive(std.Json, Eq)
+pub struct ResolutionReceipt {
+    pub conflict_id: str
+    pub mode: ResolutionMode
+    pub winner_uri: str
+    pub preserved_uris: Vec<str>
+    pub trana_vote_cid: str
+    pub decided_by: str
+    pub decided_at_s: u64
+    pub receipt_cid: str
+}
+
+@derive(std.Json, Eq)
+pub struct MergeOutcome {
+    pub merged_records: Vec<ScopedBinding>
+    pub conflicts: Vec<ConflictEnvelope>
+    pub root_cid: str
+    pub clean_merge: bool
+}
+
+@derive(std.Json, Eq)
+pub struct BridgeGrant {
+    pub bridge_id: str
+    pub source_net: str
+    pub target_net: str
+    pub allowed_scopes: Vec<CapScope>
+    pub allowed_slugs: Vec<str>
+    pub rights: Vec<BridgeRight>
+    pub issued_at_s: u64
+    pub expires_at_s: u64
+    pub parent_bridge_id: str
+    pub depth: u64
+    pub revoked: bool
+    pub bridge_cid: str
+}
+
+@derive(std.Json, Eq)
+pub struct BridgeDecision {
+    pub allowed: bool
+    pub status_code: u64
+    pub reason: str
+    pub bridge_id: str
+    pub source_net: str
+    pub target_net: str
+    pub canonical_uri: str
+    pub scope: CapScope
+    pub decision_cid: str
+}
+
+@derive(std.Json)
+pub struct MergeEngineState {
+    pub schema: str
+    pub bindings: Vec<ScopedBinding>
+    pub trusted_publishers: Vec<str>
+    pub bridges: Vec<BridgeGrant>
+    pub revoked_bridge_ids: Vec<str>
+    pub open_conflicts: Vec<ConflictEnvelope>
+    pub receipts: Vec<ResolutionReceipt>
+    pub next_seq: u64
+}
+
+pub fn new_merge_state() -> MergeEngineState {
+    MergeEngineState {
+        schema: MERGE_STATE_SCHEMA.clone()
+        bindings: []
+        trusted_publishers: []
+        bridges: []
+        revoked_bridge_ids: []
+        open_conflicts: []
+        receipts: []
+        next_seq: 1
+    }
+}
+
+priv fn hex_nibble(n: u8) -> u8 {
+    if n < 10 { 48 + n } else { 87 + n }
+}
+
+priv fn blake3_hex_bytes(raw: [u8], num_bytes: u64) -> str {
+    let digest = std.hash.blake3(raw)
+    let limit = if num_bytes > 32 { 32 } else { num_bytes }
+    let out = std.bytes.Bytes.with_capacity(limit * 2)
+    for i in 0..limit {
+        let b = digest[i]
+        out.push_byte(hex_nibble(b >> 4))
+        out.push_byte(hex_nibble(b & 15))
+    }
+    out.to_str() catch { std.Malformed { .. } => "0000000000000000" }
+}
+
+pub fn blake3_hex_str(s: str, num_bytes: u64) -> str {
+    let raw = std.bytes.of_str(s)
+    blake3_hex_bytes(raw.view_of(), num_bytes)
+}
+
+priv fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 65 && b <= 90 { b + 32 } else { b }
+}
+
+priv fn ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        out.push_byte(ascii_lower_byte(s.byte(i)))
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+priv fn is_lower_alpha(b: u8) -> bool {
+    b >= 97 && b <= 122
+}
+
+priv fn is_digit(b: u8) -> bool {
+    b >= 48 && b <= 57
+}
+
+priv fn is_lower_hex(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 97 && b <= 102)
+}
+
+priv fn cmp_str(a: str, b: str) -> Ordering {
+    let min_len = if a.len() < b.len() { a.len() } else { b.len() }
+    for i in 0..min_len {
+        let ab = a.byte(i)
+        let bb = b.byte(i)
+        if ab < bb {
+            return Ordering.Less
+        }
+        if ab > bb {
+            return Ordering.Greater
+        }
+    }
+    if a.len() < b.len() {
+        Ordering.Less
+    } else if a.len() > b.len() {
+        Ordering.Greater
+    } else {
+        Ordering.Equal
+    }
+}
+
+priv fn cmp_binding(a: ScopedBinding, b: ScopedBinding) -> Ordering {
+    let c1 = cmp_str(a.slug, b.slug)
+    if c1 != Ordering.Equal {
+        return c1
+    }
+    let c2 = cmp_str(a.publisher_key, b.publisher_key)
+    if c2 != Ordering.Equal {
+        return c2
+    }
+    cmp_str(a.value_cid, b.value_cid)
+}
+
+priv fn clone_binding(b: ScopedBinding) -> ScopedBinding {
+    ScopedBinding {
+        slug: b.slug.clone()
+        publisher_key: b.publisher_key.clone()
+        canonical_uri: b.canonical_uri.clone()
+        cid_uri: b.cid_uri.clone()
+        scope: b.scope
+        schema_ver: b.schema_ver
+        value_body: b.value_body.clone()
+        value_cid: b.value_cid.clone()
+        lamport_ts: b.lamport_ts
+        parent_cid: b.parent_cid.clone()
+        record_cid: b.record_cid.clone()
+    }
+}
+
+priv fn clone_conflict(c: ConflictEnvelope) -> ConflictEnvelope {
+    ConflictEnvelope {
+        conflict_id: c.conflict_id.clone()
+        key: c.key.clone()
+        reason: c.reason
+        base_cid: c.base_cid.clone()
+        left_publisher: c.left_publisher.clone()
+        left_canonical_uri: c.left_canonical_uri.clone()
+        left_value_cid: c.left_value_cid.clone()
+        left_schema_ver: c.left_schema_ver
+        right_publisher: c.right_publisher.clone()
+        right_canonical_uri: c.right_canonical_uri.clone()
+        right_value_cid: c.right_value_cid.clone()
+        right_schema_ver: c.right_schema_ver
+        trana_proposal_uri: c.trana_proposal_uri.clone()
+        envelope_cid: c.envelope_cid.clone()
+    }
+}
+
+priv fn scope_label(s: CapScope) -> str {
+    match s {
+        CapScope.OwnerPrivate => "OwnerPrivate"
+        CapScope.OrgInternal => "OrgInternal"
+        CapScope.FederatedShared => "FederatedShared"
+        CapScope.PublicOpenSource => "PublicOpenSource"
+    }
+}
+
+priv fn right_label(r: BridgeRight) -> str {
+    match r {
+        BridgeRight.CatalogRead => "CatalogRead"
+        BridgeRight.CapInvoke => "CapInvoke"
+        BridgeRight.ConflictPropose => "ConflictPropose"
+        BridgeRight.BridgeDelegate => "BridgeDelegate"
+    }
+}
+
+priv fn reason_label(r: ConflictReason) -> str {
+    match r {
+        ConflictReason.ConcurrentDistinctValues => "ConcurrentDistinctValues"
+        ConflictReason.IncompatibleSchemaVersion => "IncompatibleSchemaVersion"
+        ConflictReason.NamespaceAliasCollision => "NamespaceAliasCollision"
+    }
+}
+
+priv fn mode_label(m: ResolutionMode) -> str {
+    match m {
+        ResolutionMode.LocalPolicyPreference => "LocalPolicyPreference"
+        ResolutionMode.SideBySideForkPreservation => "SideBySideForkPreservation"
+        ResolutionMode.CommunityGovernanceTrana => "CommunityGovernanceTrana"
+    }
+}
+
+pub fn validate_no_secrets(text: str) fails { MergeError } {
+    let low = ascii_lower(text)
+    if text.contains("sk-proj-") || text.contains("sk-live-") || text.contains("sk_live_")
+        || text.contains("ghp_") || text.contains("github_pat_") || text.contains("AKIA")
+        || text.contains("BEGIN PRIVATE KEY") || text.contains("BEGIN OPENSSH PRIVATE KEY")
+        || text.contains("AGE-SECRET-KEY-") || text.contains("xoxb-")
+        || low.contains("bearer ") || low.contains("password=") || low.contains("api_key=") {
+        fail .SecretRejected
+    }
+}
+
+pub fn validate_slug(raw: str) -> str fails { MergeError } {
+    let s = raw.trim()
+    if s.len() < 3 || s.len() > 40 {
+        fail .InvalidSlug
+    }
+    if !is_lower_alpha(s.byte(0)) {
+        fail .InvalidSlug
+    }
+    if s.byte(s.len() - 1) == 45 {
+        fail .InvalidSlug
+    }
+    let prev_dash = false
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 45 {
+            if prev_dash {
+                fail .InvalidSlug
+            }
+            prev_dash = true
+        } else if is_lower_alpha(b) || is_digit(b) {
+            prev_dash = false
+        } else {
+            fail .InvalidSlug
+        }
+    }
+    if s == "localhost" {
+        fail .LoopbackForbidden
+    }
+    s
+}
+
+pub fn validate_publisher_key(raw: str) -> str fails { MergeError } {
+    let k = raw.trim()
+    if k.len() < 16 || k.len() > 64 {
+        fail .InvalidPublisherKey
+    }
+    for i in 0..k.len() {
+        if !is_lower_hex(k.byte(i)) {
+            fail .InvalidPublisherKey
+        }
+    }
+    k
+}
+
+pub fn validate_net_id(raw: str) -> str fails { MergeError } {
+    let s = raw.trim()
+    if !s.starts_with("net:") || s.len() < 7 || s.len() > 48 {
+        fail .InvalidInput
+    }
+    validate_no_secrets(s)?
+    let tail = s[4..s.len()]
+    let _ = validate_slug(tail)?
+    s
+}
+
+pub fn validate_ce_uri(raw: str) -> str fails { MergeError } {
+    let s = raw.trim()
+    let low = ascii_lower(s)
+    validate_no_secrets(s)?
+    if low.contains("127.0.0.1") || low.contains("localhost") || low.contains("[::1]")
+        || low.contains(":7780") || low.contains("..") {
+        fail .LoopbackForbidden
+    }
+    if low.starts_with("http://") || low.starts_with("https://") {
+        fail .RawHttpForbidden
+    }
+    if !s.starts_with("ce://") || s.len() <= 5 {
+        fail .InvalidInput
+    }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b <= 32 || b == 127 {
+            fail .InvalidInput
+        }
+    }
+    s
+}
+
+pub fn canonical_scoped_uri(slug: str, publisher_key: str) -> str fails { MergeError } {
+    let clean_slug = validate_slug(slug)?
+    let clean_key = validate_publisher_key(publisher_key)?
+    let prefix = clean_key[0..16]
+    let uri = "ce://$clean_slug@$prefix"
+    validate_ce_uri(uri)?
+}
+
+pub fn canonical_cid_uri(payload: str) -> str fails { MergeError } {
+    validate_no_secrets(payload)?
+    let digest = blake3_hex_str("ce-bundle-cid-v1|$payload", 32)
+    "ce://cid/$digest"
+}
+
+pub fn is_private_scope(scope: CapScope) -> bool {
+    scope == CapScope.OwnerPrivate || scope == CapScope.OrgInternal
+}
+
+pub fn is_passkey_locked_action(action_name: str) -> bool {
+    let a = action_name.trim()
+    a == "Pay" || a == "SignLegal" || a == "PermanentDelete" || a == "ExternalSend"
+}
+
+pub fn build_scoped_binding(
+    slug: str,
+    publisher_key: str,
+    scope: CapScope,
+    schema_ver: u64,
+    value_body: str,
+    lamport_ts: u64,
+    parent_cid: str,
+) -> ScopedBinding fails { MergeError } {
+    let clean_slug = validate_slug(slug)?
+    let clean_key = validate_publisher_key(publisher_key)?
+    if schema_ver == 0 {
+        fail .InvalidInput
+    }
+    validate_no_secrets(value_body)?
+    validate_no_secrets(parent_cid)?
+    let canonical_uri = canonical_scoped_uri(clean_slug, clean_key)?
+    let value_cid = blake3_hex_str("ce-val-v1|$schema_ver|$value_body", 32)
+    let cid_uri = "ce://cid/$value_cid"
+    let slabel = scope_label(scope)
+    let record_cid = blake3_hex_str(
+        "ce-rec-v1|$clean_slug|$clean_key|$slabel|$schema_ver|$value_cid|$lamport_ts|$parent_cid",
+        32,
+    )
+    ScopedBinding {
+        slug: move clean_slug
+        publisher_key: move clean_key
+        canonical_uri: move canonical_uri
+        cid_uri: move cid_uri
+        scope: scope
+        schema_ver: schema_ver
+        value_body: value_body.clone()
+        value_cid: move value_cid
+        lamport_ts: lamport_ts
+        parent_cid: parent_cid.clone()
+        record_cid: move record_cid
+    }
+}
+
+pub fn trust_publisher(mut st: MergeEngineState, publisher_key: str) fails { MergeError } {
+    let clean_key = validate_publisher_key(publisher_key)?
+    for i in 0..st.trusted_publishers.len() {
+        if st.trusted_publishers[i] == clean_key {
+            return ()
+        }
+    }
+    st.trusted_publishers.push(move clean_key)
+}
+
+priv fn is_trusted_publisher(st: MergeEngineState, publisher_key: str) -> bool {
+    for i in 0..st.trusted_publishers.len() {
+        if st.trusted_publishers[i] == publisher_key {
+            return true
+        }
+    }
+    false
+}
+
+/// Publish a publisher-scoped binding. Never overwrites another publisher's binding
+/// for the same short slug (zero squatting, zero silent clobber).
+pub fn publish_binding(
+    mut st: MergeEngineState,
+    slug: str,
+    publisher_key: str,
+    scope: CapScope,
+    schema_ver: u64,
+    value_body: str,
+    lamport_ts: u64,
+    parent_cid: str,
+) -> ScopedBinding fails { MergeError } {
+    let rec = build_scoped_binding(
+        slug,
+        publisher_key,
+        scope,
+        schema_ver,
+        value_body,
+        lamport_ts,
+        parent_cid,
+    )?
+    for i in 0..st.bindings.len() {
+        if st.bindings[i].slug == rec.slug && st.bindings[i].publisher_key == rec.publisher_key {
+            if rec.lamport_ts <= st.bindings[i].lamport_ts {
+                fail .DuplicateBinding
+            }
+            st.bindings[i] = clone_binding(rec)
+            return rec
+        }
+    }
+    st.bindings.push(clone_binding(rec))
+    rec
+}
+
+/// Resolve a short `ce://<slug>` convenience alias deterministically under `policy`.
+/// Never silently clobbers colliding publishers.
+pub fn resolve_alias(
+    st: MergeEngineState,
+    slug: str,
+    policy: AliasPolicy,
+) -> AliasResolution fails { MergeError } {
+    let clean_slug = validate_slug(slug)?
+    let matches: Vec<ScopedBinding> = []
+    for i in 0..st.bindings.len() {
+        if st.bindings[i].slug == clean_slug {
+            matches.push(clone_binding(st.bindings[i]))
+        }
+    }
+    if matches.is_empty() {
+        fail .InvalidInput
+    }
+    matches.sort_by { a, b => cmp_binding(a, b) }
+    let candidates: Vec<str> = []
+    for i in 0..matches.len() {
+        candidates.push(matches[i].canonical_uri.clone())
+    }
+    let joined = std.text.join(candidates, ",")
+
+    if matches.len() == 1 {
+        let resolved = matches[0].canonical_uri.clone()
+        let rcid = blake3_hex_str("ce-alias-v1|$clean_slug|$resolved|$joined", 16)
+        return AliasResolution {
+            query_slug: move clean_slug
+            resolved_uri: move resolved
+            disambiguated: false
+            policy_used: policy
+            candidates: move candidates
+            resolution_cid: move rcid
+        }
+    }
+
+    match policy {
+        AliasPolicy.FailOnCollision => fail .DisambiguationRequired
+        AliasPolicy.PreferTrustedPublisher => {
+            let trusted_idx: Vec<u64> = []
+            for i in 0..matches.len() {
+                if is_trusted_publisher(st, matches[i].publisher_key) {
+                    trusted_idx.push(i)
+                }
+            }
+            if trusted_idx.len() != 1 {
+                fail .DisambiguationRequired
+            }
+            let winner = matches[trusted_idx[0]].canonical_uri.clone()
+            let rcid = blake3_hex_str("ce-alias-v1|$clean_slug|$winner|$joined", 16)
+            AliasResolution {
+                query_slug: move clean_slug
+                resolved_uri: move winner
+                disambiguated: true
+                policy_used: policy
+                candidates: move candidates
+                resolution_cid: move rcid
+            }
+        }
+        AliasPolicy.PreserveAllScoped => {
+            let rcid = blake3_hex_str("ce-alias-all-v1|$clean_slug|$joined", 16)
+            AliasResolution {
+                query_slug: move clean_slug
+                resolved_uri: candidates[0].clone()
+                disambiguated: true
+                policy_used: policy
+                candidates: move candidates
+                resolution_cid: move rcid
+            }
+        }
+    }
+}
+
+priv fn find_by_slug(list: Vec<ScopedBinding>, slug: str) -> Option<ScopedBinding> {
+    for i in 0..list.len() {
+        if list[i].slug == slug {
+            return .Some(clone_binding(list[i]))
+        }
+    }
+    .None
+}
+
+priv fn vec_contains_str(xs: Vec<str>, needle: str) -> bool {
+    for i in 0..xs.len() {
+        if xs[i] == needle {
+            return true
+        }
+    }
+    false
+}
+
+priv fn vec_contains_scope(xs: Vec<CapScope>, needle: CapScope) -> bool {
+    for i in 0..xs.len() {
+        if xs[i] == needle {
+            return true
+        }
+    }
+    false
+}
+
+priv fn vec_contains_right(xs: Vec<BridgeRight>, needle: BridgeRight) -> bool {
+    for i in 0..xs.len() {
+        if xs[i] == needle {
+            return true
+        }
+    }
+    false
+}
+
+priv fn compute_root_cid(records: Vec<ScopedBinding>, conflicts: Vec<ConflictEnvelope>) -> str {
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("ce-merge-root-v1|")
+    for i in 0..records.len() {
+        buf.push_str(records[i].slug)
+        buf.push_str("|")
+        buf.push_str(records[i].publisher_key)
+        buf.push_str("|")
+        buf.push_str(records[i].value_cid)
+        buf.push_str("|")
+        buf.push_u64(records[i].schema_ver)
+        buf.push_str(";")
+    }
+    buf.push_str("||")
+    for i in 0..conflicts.len() {
+        buf.push_str(conflicts[i].envelope_cid)
+        buf.push_str(";")
+    }
+    blake3_hex_bytes(buf.view_of(), 32)
+}
+
+pub fn compute_catalog_root_cid(records: Vec<ScopedBinding>) -> str {
+    let sorted: Vec<ScopedBinding> = []
+    for i in 0..records.len() {
+        sorted.push(clone_binding(records[i]))
+    }
+    sorted.sort_by { a, b => cmp_binding(a, b) }
+    compute_root_cid(sorted, [])
+}
+
+priv fn make_conflict_envelope(
+    slug: str,
+    base_cid: str,
+    a: ScopedBinding,
+    b: ScopedBinding,
+) -> ConflictEnvelope {
+    let reason = if a.schema_ver != b.schema_ver {
+        ConflictReason.IncompatibleSchemaVersion
+    } else {
+        ConflictReason.ConcurrentDistinctValues
+    }
+    // Canonical order of the two candidates guarantees commutativity:
+    // merge(base, A, B) and merge(base, B, A) yield the exact same ConflictEnvelope CID.
+    let first = if cmp_binding(a, b) == Ordering.Greater { clone_binding(b) } else { clone_binding(a) }
+    let second = if cmp_binding(a, b) == Ordering.Greater { clone_binding(a) } else { clone_binding(b) }
+    let rlabel = reason_label(reason)
+    let env_cid = blake3_hex_str(
+        "ce-conflict-v1|$slug|$rlabel|$base_cid|${first.publisher_key}|${first.value_cid}|${first.schema_ver}|${second.publisher_key}|${second.value_cid}|${second.schema_ver}",
+        32,
+    )
+    let short_id = env_cid[0..12]
+    let conflict_id = "cnf-$short_id"
+    let trana_uri = "ce://trana/vote/$conflict_id"
+    ConflictEnvelope {
+        conflict_id: move conflict_id
+        key: slug.clone()
+        reason: reason
+        base_cid: base_cid.clone()
+        left_publisher: first.publisher_key.clone()
+        left_canonical_uri: first.canonical_uri.clone()
+        left_value_cid: first.value_cid.clone()
+        left_schema_ver: first.schema_ver
+        right_publisher: second.publisher_key.clone()
+        right_canonical_uri: second.canonical_uri.clone()
+        right_value_cid: second.value_cid.clone()
+        right_schema_ver: second.schema_ver
+        trana_proposal_uri: move trana_uri
+        envelope_cid: move env_cid
+    }
+}
+
+/// Deterministic, commutative, associative, idempotent 3-way CRDT / Merkle-DAG catalog merge.
+pub fn merge_catalogs_3way(
+    base: Vec<ScopedBinding>,
+    left: Vec<ScopedBinding>,
+    right: Vec<ScopedBinding>,
+) -> MergeOutcome {
+    let keys: Vec<str> = []
+    for i in 0..base.len() {
+        if !vec_contains_str(keys, base[i].slug) {
+            keys.push(base[i].slug.clone())
+        }
+    }
+    for i in 0..left.len() {
+        if !vec_contains_str(keys, left[i].slug) {
+            keys.push(left[i].slug.clone())
+        }
+    }
+    for i in 0..right.len() {
+        if !vec_contains_str(keys, right[i].slug) {
+            keys.push(right[i].slug.clone())
+        }
+    }
+    keys.sort_by { a, b => cmp_str(a, b) }
+
+    let merged: Vec<ScopedBinding> = []
+    let conflicts: Vec<ConflictEnvelope> = []
+
+    for i in 0..keys.len() {
+        let k = keys[i].clone()
+        let b_opt = find_by_slug(base, k)
+        let l_opt = find_by_slug(left, k)
+        let r_opt = find_by_slug(right, k)
+
+        if l_opt is .Some(l) && r_opt is .Some(r) {
+            if l.value_cid == r.value_cid && l.schema_ver == r.schema_ver {
+                let chosen = if cmp_binding(l, r) == Ordering.Greater { clone_binding(r) } else { clone_binding(l) }
+                merged.push(move chosen)
+            } else if b_opt is .Some(b) {
+                let l_same_base = l.value_cid == b.value_cid && l.schema_ver == b.schema_ver
+                let r_same_base = r.value_cid == b.value_cid && r.schema_ver == b.schema_ver
+                if l_same_base && !r_same_base {
+                    merged.push(clone_binding(r))
+                } else if r_same_base && !l_same_base {
+                    merged.push(clone_binding(l))
+                } else if l.parent_cid == r.value_cid && l.schema_ver == r.schema_ver {
+                    merged.push(clone_binding(l))
+                } else if r.parent_cid == l.value_cid && r.schema_ver == l.schema_ver {
+                    merged.push(clone_binding(r))
+                } else {
+                    conflicts.push(make_conflict_envelope(k, b.value_cid, l, r))
+                }
+            } else {
+                if l.parent_cid == r.value_cid && l.schema_ver == r.schema_ver {
+                    merged.push(clone_binding(l))
+                } else if r.parent_cid == l.value_cid && r.schema_ver == l.schema_ver {
+                    merged.push(clone_binding(r))
+                } else {
+                    conflicts.push(make_conflict_envelope(k, "genesis", l, r))
+                }
+            }
+        } else if l_opt is .Some(l) {
+            if b_opt is .None {
+                merged.push(clone_binding(l))
+            } else if b_opt is .Some(b) {
+                if l.value_cid != b.value_cid || l.schema_ver != b.schema_ver {
+                    merged.push(clone_binding(l))
+                }
+            }
+        } else if r_opt is .Some(r) {
+            if b_opt is .None {
+                merged.push(clone_binding(r))
+            } else if b_opt is .Some(b) {
+                if r.value_cid != b.value_cid || r.schema_ver != b.schema_ver {
+                    merged.push(clone_binding(r))
+                }
+            }
+        }
+    }
+
+    merged.sort_by { a, b => cmp_binding(a, b) }
+    conflicts.sort_by { a, b => cmp_str(a.envelope_cid, b.envelope_cid) }
+    let root_cid = compute_root_cid(merged, conflicts)
+    let clean = conflicts.is_empty()
+    MergeOutcome {
+        merged_records: move merged
+        conflicts: move conflicts
+        root_cid: move root_cid
+        clean_merge: clean
+    }
+}
+
+pub fn record_open_conflicts(mut st: MergeEngineState, outcome: MergeOutcome) {
+    for i in 0..outcome.conflicts.len() {
+        let c = outcome.conflicts[i].clone()
+        let exists = false
+        for j in 0..st.open_conflicts.len() {
+            if st.open_conflicts[j].conflict_id == c.conflict_id {
+                exists = true
+            }
+        }
+        if !exists {
+            st.open_conflicts.push(clone_conflict(c))
+        }
+    }
+}
+
+/// Resolve an open ConflictEnvelope via LocalPolicyPreference, SideBySideForkPreservation,
+/// or CommunityGovernanceTrana (which fails closed if `trana_vote_cid` is missing).
+pub fn resolve_conflict(
+    mut st: MergeEngineState,
+    conflict_id: str,
+    mode: ResolutionMode,
+    preferred_publisher: str,
+    trana_vote_cid: str,
+    decided_by: str,
+    now_s: u64,
+) -> ResolutionReceipt fails { MergeError } {
+    validate_no_secrets(decided_by)?
+    validate_no_secrets(trana_vote_cid)?
+    let found_idx: Option<u64> = .None
+    for i in 0..st.open_conflicts.len() {
+        if st.open_conflicts[i].conflict_id == conflict_id {
+            found_idx = .Some(i)
+        }
+    }
+    let .Some(idx) = found_idx else {
+        fail .ConflictNotFound
+    }
+    let c = clone_conflict(st.open_conflicts[idx])
+    let winner_uri = ""
+    let preserved: Vec<str> = []
+
+    match mode {
+        ResolutionMode.LocalPolicyPreference => {
+            if preferred_publisher == c.left_publisher {
+                winner_uri = c.left_canonical_uri.clone()
+                preserved.push(c.left_canonical_uri.clone())
+            } else if preferred_publisher == c.right_publisher {
+                winner_uri = c.right_canonical_uri.clone()
+                preserved.push(c.right_canonical_uri.clone())
+            } else {
+                fail .InvalidPublisherKey
+            }
+        }
+        ResolutionMode.SideBySideForkPreservation => {
+            winner_uri = c.left_canonical_uri.clone()
+            preserved.push(c.left_canonical_uri.clone())
+            preserved.push(c.right_canonical_uri.clone())
+        }
+        ResolutionMode.CommunityGovernanceTrana => {
+            let clean_vote = trana_vote_cid.trim()
+            if clean_vote.len() < 16 {
+                fail .InvalidCid
+            }
+            if preferred_publisher == c.left_publisher {
+                winner_uri = c.left_canonical_uri.clone()
+                preserved.push(c.left_canonical_uri.clone())
+            } else if preferred_publisher == c.right_publisher {
+                winner_uri = c.right_canonical_uri.clone()
+                preserved.push(c.right_canonical_uri.clone())
+            } else {
+                fail .InvalidPublisherKey
+            }
+        }
+    }
+
+    let mlabel = mode_label(mode)
+    let pjoin = std.text.join(preserved, ",")
+    let rcid = blake3_hex_str(
+        "ce-resolve-v1|${c.conflict_id}|$mlabel|$winner_uri|$pjoin|$trana_vote_cid|$decided_by|$now_s",
+        32,
+    )
+    let receipt = ResolutionReceipt {
+        conflict_id: c.conflict_id.clone()
+        mode: mode
+        winner_uri: move winner_uri
+        preserved_uris: move preserved
+        trana_vote_cid: trana_vote_cid.trim()
+        decided_by: decided_by.trim()
+        decided_at_s: now_s
+        receipt_cid: move rcid
+    }
+    st.receipts.push(ResolutionReceipt {
+        conflict_id: receipt.conflict_id.clone()
+        mode: receipt.mode
+        winner_uri: receipt.winner_uri.clone()
+        preserved_uris: receipt.preserved_uris.clone()
+        trana_vote_cid: receipt.trana_vote_cid.clone()
+        decided_by: receipt.decided_by.clone()
+        decided_at_s: receipt.decided_at_s
+        receipt_cid: receipt.receipt_cid.clone()
+    })
+    receipt
+}
+
+/// Open a directional attenuated federation bridge between two sovereign `ce-scale` meshes.
+/// CE-SCOPE-20 hard invariant: `OwnerPrivate` and `OrgInternal` NEVER cross a mesh merge.
+pub fn open_bridge_grant(
+    mut st: MergeEngineState,
+    source_net: str,
+    target_net: str,
+    allowed_scopes: Vec<CapScope>,
+    allowed_slugs: Vec<str>,
+    rights: Vec<BridgeRight>,
+    now_s: u64,
+    ttl_s: u64,
+) -> BridgeGrant fails { MergeError } {
+    let clean_src = validate_net_id(source_net)?
+    let clean_dst = validate_net_id(target_net)?
+    if clean_src == clean_dst {
+        fail .InvalidInput
+    }
+    if ttl_s == 0 || ttl_s > MAX_BRIDGE_TTL_S || allowed_scopes.is_empty() || rights.is_empty() {
+        fail .InvalidInput
+    }
+    for i in 0..allowed_scopes.len() {
+        if is_private_scope(allowed_scopes[i]) {
+            fail .ScopeLeakBlocked
+        }
+    }
+    let clean_slugs: Vec<str> = []
+    for i in 0..allowed_slugs.len() {
+        let s = validate_slug(allowed_slugs[i])?
+        if !vec_contains_str(clean_slugs, s) {
+            clean_slugs.push(move s)
+        }
+    }
+    if vec_contains_scope(allowed_scopes, CapScope.FederatedShared) && clean_slugs.is_empty() {
+        fail .InvalidInput
+    }
+    clean_slugs.sort_by { a, b => cmp_str(a, b) }
+
+    let seq = st.next_seq
+    st.next_seq = seq + 1
+    let bridge_id = "brg-$seq"
+    let exp = now_s + ttl_s
+    let slugs_joined = std.text.join(clean_slugs, ",")
+    let bcid = blake3_hex_str(
+        "ce-bridge-v1|$bridge_id|$clean_src|$clean_dst|$slugs_joined|$now_s|$exp|0",
+        32,
+    )
+    let grant = BridgeGrant {
+        bridge_id: move bridge_id
+        source_net: move clean_src
+        target_net: move clean_dst
+        allowed_scopes: allowed_scopes.clone()
+        allowed_slugs: move clean_slugs
+        rights: rights.clone()
+        issued_at_s: now_s
+        expires_at_s: exp
+        parent_bridge_id: ""
+        depth: 0
+        revoked: false
+        bridge_cid: move bcid
+    }
+    st.bridges.push(BridgeGrant {
+        bridge_id: grant.bridge_id.clone()
+        source_net: grant.source_net.clone()
+        target_net: grant.target_net.clone()
+        allowed_scopes: grant.allowed_scopes.clone()
+        allowed_slugs: grant.allowed_slugs.clone()
+        rights: grant.rights.clone()
+        issued_at_s: grant.issued_at_s
+        expires_at_s: grant.expires_at_s
+        parent_bridge_id: grant.parent_bridge_id.clone()
+        depth: grant.depth
+        revoked: grant.revoked
+        bridge_cid: grant.bridge_cid.clone()
+    })
+    grant
+}
+
+priv fn find_bridge_idx(st: MergeEngineState, bridge_id: str) -> Option<u64> {
+    for i in 0..st.bridges.len() {
+        if st.bridges[i].bridge_id == bridge_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn is_bridge_or_ancestor_revoked(st: MergeEngineState, bridge_id: str) -> bool {
+    let cur = bridge_id.clone()
+    for _step in 0..=MAX_BRIDGE_DEPTH {
+        if vec_contains_str(st.revoked_bridge_ids, cur) {
+            return true
+        }
+        let .Some(idx) = find_bridge_idx(st, cur) else {
+            return true
+        }
+        if st.bridges[idx].revoked {
+            return true
+        }
+        if st.bridges[idx].parent_bridge_id.is_empty() {
+            return false
+        }
+        cur = st.bridges[idx].parent_bridge_id.clone()
+    }
+    true
+}
+
+/// Mathematically attenuate an existing bridge grant into a narrower sub-bridge.
+/// Any widening of scopes, slugs, rights, TTL, or depth > 5 fails closed (`EscalationDenied`).
+pub fn attenuate_bridge_grant(
+    mut st: MergeEngineState,
+    parent_bridge_id: str,
+    new_target_net: str,
+    sub_scopes: Vec<CapScope>,
+    sub_slugs: Vec<str>,
+    sub_rights: Vec<BridgeRight>,
+    now_s: u64,
+    new_expires_at_s: u64,
+) -> BridgeGrant fails { MergeError } {
+    let .Some(pidx) = find_bridge_idx(st, parent_bridge_id) else {
+        fail .BridgeNotFound
+    }
+    if is_bridge_or_ancestor_revoked(st, parent_bridge_id) {
+        fail .RevokedBridge
+    }
+    let parent_src = st.bridges[pidx].source_net.clone()
+    let parent_exp = st.bridges[pidx].expires_at_s
+    let parent_depth = st.bridges[pidx].depth
+    let parent_scopes = st.bridges[pidx].allowed_scopes.clone()
+    let parent_slugs = st.bridges[pidx].allowed_slugs.clone()
+    let parent_rights = st.bridges[pidx].rights.clone()
+
+    if now_s >= parent_exp {
+        fail .ExpiredGrant
+    }
+    if !vec_contains_right(parent_rights, BridgeRight.BridgeDelegate) {
+        fail .InsufficientRight
+    }
+    if parent_depth >= MAX_BRIDGE_DEPTH {
+        fail .EscalationDenied
+    }
+    if new_expires_at_s <= now_s || new_expires_at_s > parent_exp {
+        fail .EscalationDenied
+    }
+    let clean_dst = validate_net_id(new_target_net)?
+    if clean_dst == parent_src || sub_scopes.is_empty() || sub_rights.is_empty() {
+        fail .InvalidInput
+    }
+    for i in 0..sub_scopes.len() {
+        if is_private_scope(sub_scopes[i]) {
+            fail .ScopeLeakBlocked
+        }
+        if !vec_contains_scope(parent_scopes, sub_scopes[i]) {
+            fail .EscalationDenied
+        }
+    }
+    let clean_slugs: Vec<str> = []
+    for i in 0..sub_slugs.len() {
+        let s = validate_slug(sub_slugs[i])?
+        if !vec_contains_str(parent_slugs, s) {
+            fail .EscalationDenied
+        }
+        if !vec_contains_str(clean_slugs, s) {
+            clean_slugs.push(move s)
+        }
+    }
+    for i in 0..sub_rights.len() {
+        if !vec_contains_right(parent_rights, sub_rights[i]) {
+            fail .EscalationDenied
+        }
+    }
+    clean_slugs.sort_by { a, b => cmp_str(a, b) }
+
+    let seq = st.next_seq
+    st.next_seq = seq + 1
+    let bridge_id = "brg-$seq"
+    let depth = parent_depth + 1
+    let slugs_joined = std.text.join(clean_slugs, ",")
+    let bcid = blake3_hex_str(
+        "ce-bridge-v1|$bridge_id|$parent_src|$clean_dst|$slugs_joined|$now_s|$new_expires_at_s|$depth|$parent_bridge_id",
+        32,
+    )
+    let grant = BridgeGrant {
+        bridge_id: move bridge_id
+        source_net: move parent_src
+        target_net: move clean_dst
+        allowed_scopes: sub_scopes.clone()
+        allowed_slugs: move clean_slugs
+        rights: sub_rights.clone()
+        issued_at_s: now_s
+        expires_at_s: new_expires_at_s
+        parent_bridge_id: parent_bridge_id.clone()
+        depth: depth
+        revoked: false
+        bridge_cid: move bcid
+    }
+    st.bridges.push(BridgeGrant {
+        bridge_id: grant.bridge_id.clone()
+        source_net: grant.source_net.clone()
+        target_net: grant.target_net.clone()
+        allowed_scopes: grant.allowed_scopes.clone()
+        allowed_slugs: grant.allowed_slugs.clone()
+        rights: grant.rights.clone()
+        issued_at_s: grant.issued_at_s
+        expires_at_s: grant.expires_at_s
+        parent_bridge_id: grant.parent_bridge_id.clone()
+        depth: grant.depth
+        revoked: grant.revoked
+        bridge_cid: grant.bridge_cid.clone()
+    })
+    grant
+}
+
+/// Instant 1-command unmerge / bridge revocation. Cascades immediately to all attenuated children.
+pub fn revoke_bridge(mut st: MergeEngineState, bridge_id: str) fails { MergeError } {
+    let .Some(idx) = find_bridge_idx(st, bridge_id) else {
+        fail .BridgeNotFound
+    }
+    st.bridges[idx].revoked = true
+    if !vec_contains_str(st.revoked_bridge_ids, bridge_id) {
+        st.revoked_bridge_ids.push(bridge_id.clone())
+    }
+}
+
+/// Fail-closed cross-network dispatch firewall enforcing CE-SCOPE-20, 4 passkey locks,
+/// attenuation allowlists, expiry, and instant cascading revocation.
+pub fn authorize_cross_mesh(
+    st: MergeEngineState,
+    bridge_id_opt: Option<str>,
+    binding: ScopedBinding,
+    required_right: BridgeRight,
+    action_name: str,
+    now_s: u64,
+) -> BridgeDecision fails { MergeError } {
+    if is_passkey_locked_action(action_name) {
+        fail .PasskeyLockRequired
+    }
+    if is_private_scope(binding.scope) {
+        fail .ScopeLeakBlocked
+    }
+    let .Some(bridge_id) = bridge_id_opt else {
+        fail .MissingGrant
+    }
+    let .Some(idx) = find_bridge_idx(st, bridge_id) else {
+        fail .BridgeNotFound
+    }
+    if is_bridge_or_ancestor_revoked(st, bridge_id) {
+        fail .RevokedBridge
+    }
+    let br = st.bridges[idx]
+    if br.expires_at_s == 0 || now_s >= br.expires_at_s {
+        fail .ExpiredGrant
+    }
+    if !vec_contains_right(br.rights, required_right) {
+        fail .InsufficientRight
+    }
+    if !vec_contains_scope(br.allowed_scopes, binding.scope) {
+        fail .ScopeLeakBlocked
+    }
+    if binding.scope == CapScope.FederatedShared && !vec_contains_str(br.allowed_slugs, binding.slug) {
+        fail .ScopeLeakBlocked
+    }
+
+    let rlabel = right_label(required_right)
+    let slabel = scope_label(binding.scope)
+    let dcid = blake3_hex_str(
+        "ce-bdec-v1|${br.bridge_id}|${br.source_net}|${br.target_net}|${binding.canonical_uri}|$slabel|$rlabel|$now_s",
+        16,
+    )
+    BridgeDecision {
+        allowed: true
+        status_code: 200
+        reason: "Allowed"
+        bridge_id: br.bridge_id.clone()
+        source_net: br.source_net.clone()
+        target_net: br.target_net.clone()
+        canonical_uri: binding.canonical_uri.clone()
+        scope: binding.scope
+        decision_cid: move dcid
+    }
+}
